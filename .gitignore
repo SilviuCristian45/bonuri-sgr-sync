@@ -1,0 +1,17 @@
+# Binaries
+bonuri-sync
+bonuri-sync.exe
+*.exe
+*.out
+
+# Environment & local data
+.env
+data/
+pgdata/
+blobs/
+
+# IDE / OS
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/

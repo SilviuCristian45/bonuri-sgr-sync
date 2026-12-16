@@ -1,0 +1,37 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-bonuri}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me}
+      POSTGRES_DB: ${POSTGRES_DB:-bonuri_sync}
+    volumes:
+      - ./pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-bonuri} -d ${POSTGRES_DB:-bonuri_sync}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+  bonuri-sync:
+    build: .
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - "${HOST_PORT:-8080}:8080"
+    environment:
+      LISTEN_ADDR: ":8080"
+      DATABASE_URL: "postgres://${POSTGRES_USER:-bonuri}:${POSTGRES_PASSWORD:-change_me}@postgres:5432/${POSTGRES_DB:-bonuri_sync}?sslmode=disable"
+      BLOBS_DIR: "/data/blobs"
+      SERVER_ACCESS_KEY: "${SERVER_ACCESS_KEY:-}"
+      REGISTRATION_OPEN: "${REGISTRATION_OPEN:-true}"
+      MAX_VAULT_MB: "${MAX_VAULT_MB:-50}"
+      MAX_BLOB_KB: "${MAX_BLOB_KB:-2048}"
+      MAX_VOUCHERS_PER_VAULT: "${MAX_VOUCHERS_PER_VAULT:-1000}"
+      INACTIVE_TTL_DAYS: "${INACTIVE_TTL_DAYS:-540}"
+      TRUST_PROXY: "${TRUST_PROXY:-true}"
+    volumes:
+      - ./blobs:/data/blobs

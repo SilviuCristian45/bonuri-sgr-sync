@@ -1,0 +1,24 @@
+[Unit]
+Description=Bonuri Garantie E2EE Sync Server
+After=network-online.target postgresql.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=bonuri
+Group=bonuri
+WorkingDirectory=/var/lib/bonuri-sync
+EnvironmentFile=/etc/bonuri-sync/bonuri-sync.env
+ExecStart=/usr/local/bin/bonuri-sync
+Restart=on-failure
+RestartSec=3
+
+# Hardening
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/bonuri-sync/blobs
+
+[Install]
+WantedBy=multi-user.target
