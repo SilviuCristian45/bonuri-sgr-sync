@@ -8,6 +8,13 @@ Server opțional de sincronizare **End-to-End Encrypted (Zero-Knowledge)** pentr
 
 ---
 
+## Documentație detaliată
+
+- **[Ghid de Dezvoltare & Arhitectură](docs/DEZVOLTARE.md)** — structura codului, setup local, comenzi zilnice, exemple `curl` `/v1`, invarianți critici și rețete de extindere.
+- **[Ghid DevOps & Operare](docs/DEVOPS.md)** — referință `.env`, deploy bare-metal pe VPS + firewall + Caddy, Docker Compose, upgrade/rollback, backup automat, monitorizare și troubleshooting.
+
+---
+
 ## 1. Pornire rapidă cu Docker Compose
 
 ```bash
