@@ -1,0 +1,541 @@
+openapi: 3.0.3
+info:
+  title: Bonuri Garanție — E2EE Sync API
+  version: 1.0.0
+  description: |
+    API HTTP versiunat (`/v1`) pentru sincronizarea opțională **End-to-End Encrypted (Zero-Knowledge)**
+    a aplicației mobile **Bonuri Garanție**.
+
+    ### Autentificare Zero-Knowledge (fără conturi / fără parole)
+    1. Clientul generează local un secret criptografic de 32 bytes (`syncSecret`).
+    2. Derivare locală prin **HKDF-SHA256** (`salt = "bonuri-sgr-v1"`):
+       - `authToken` (`info = "auth-token"`, 32 bytes) → trimis în `Authorization: Bearer <base64url(authToken)>`
+       - `encryptionKey` (`info = "e2ee-aes256gcm"`, 32 bytes) → **nu părăsește niciodată dispozitivul**
+    3. Serverul calculează determinist `vault_id = hex(SHA256(authToken))` și nu stochează niciodată `authToken`.
+    4. Toate payload-urile și pozele sunt criptate client-side cu **AES-256-GCM**:
+       `version(0x01) || nonce(12 bytes) || ciphertext || tag(16 bytes)`, cu AAD `vault_id + ":" + item_id`.
+
+servers:
+  - url: https://bonuri.duckdns.org
+    description: Server comunitar public
+  - url: http://localhost:8080
+    description: Server local de dezvoltare
+
+tags:
+  - name: System
+    description: Verificare sănătate și metadate server
+  - name: Vault
+    description: Creare, stare, sincronizare incrementală (Delta Sync) și ștergere seif
+  - name: Blobs
+    description: Upload, download și ștergere imagini criptate ale bonurilor
+
+components:
+  securitySchemes:
+    BearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: base64url(32-byte HKDF authToken)
+      description: |
+        Token derivat local prin `HKDF-SHA256(syncSecret, salt="bonuri-sgr-v1", info="auth-token")`
+        codificat base64url (cu sau fără padding). Serverul derivă `vault_id = hex(SHA256(raw))`.
+    ServerKeyAuth:
+      type: apiKey
+      in: header
+      name: X-Server-Key
+      description: |
+        Cheie opțională de acces pentru instanțe private/self-hosted (activă doar dacă serverul are configurat `SERVER_ACCESS_KEY`).
+
+  schemas:
+    ErrorResponse:
+      type: object
+      required: [error, message]
+      properties:
+        error:
+          type: string
+          example: invalid_token
+        message:
+          type: string
+          example: invalid Bearer token format
+
+    HealthResponse:
+      type: object
+      required: [status, version, registrationOpen, maxVaultMb, maxBlobKb]
+      properties:
+        status:
+          type: string
+          example: ok
+        version:
+          type: string
+          example: 1.0.0
+        registrationOpen:
+          type: boolean
+          example: true
+        maxVaultMb:
+          type: integer
+          format: int64
+          description: Cotă maximă per seif în MB (`0` = nelimitat)
+          example: 50
+        maxBlobKb:
+          type: integer
+          format: int64
+          description: Dimensiune maximă per imagine criptată în KB (`0` = nelimitat)
+          example: 2048
+
+    VaultStatus:
+      type: object
+      required: [usedBytes, maxBytes, voucherCount, blobCount, latestSeq]
+      properties:
+        usedBytes:
+          type: integer
+          format: int64
+          example: 184320
+        maxBytes:
+          type: integer
+          format: int64
+          description: Limită în bytes (`0` = nelimitat)
+          example: 52428800
+        voucherCount:
+          type: integer
+          format: int64
+          example: 12
+        blobCount:
+          type: integer
+          format: int64
+          example: 8
+        latestSeq:
+          type: integer
+          format: int64
+          description: Ultima secvență monotonă aplicată pe acest seif
+          example: 19
+
+    ChangeItem:
+      type: object
+      required: [id, updatedAtMs, deleted, payloadB64]
+      properties:
+        id:
+          type: string
+          format: uuid
+          example: 550e8400-e29b-41d4-a716-446655440000
+        seq:
+          type: integer
+          format: int64
+          readOnly: true
+          description: Secvență asignată de server (prezentă în răspunsul `GET /v1/vault/changes`)
+          example: 19
+        updatedAtMs:
+          type: integer
+          format: int64
+          description: Timestamp UTC în milisecunde (folosit pentru rezolvare conflicte Last-Write-Wins)
+          example: 1765958400000
+        deleted:
+          type: boolean
+          description: "`true` pentru bonuri mutate în coș (tombstone)"
+          example: false
+        payloadB64:
+          type: string
+          format: byte
+          description: JSON-ul bonului criptat AES-256-GCM (`0x01 || nonce || ciphertext || tag`), codificat Base64 standard
+
+    GetChangesResponse:
+      type: object
+      required: [items, latestSeq, hasMore]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChangeItem'
+        latestSeq:
+          type: integer
+          format: int64
+          example: 19
+        hasMore:
+          type: boolean
+          description: "`true` dacă mai există pagini; repetă cererea cu `since=latestSeq`"
+          example: false
+
+    PushChangesRequest:
+      type: object
+      required: [items]
+      properties:
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ChangeItem'
+
+    PushConflict:
+      type: object
+      required: [id, serverUpdatedAtMs, reason]
+      properties:
+        id:
+          type: string
+          format: uuid
+        serverUpdatedAtMs:
+          type: integer
+          format: int64
+        reason:
+          type: string
+          example: server_newer
+
+    PushResult:
+      type: object
+      required: [latestSeq, acceptedCount, conflicts]
+      properties:
+        latestSeq:
+          type: integer
+          format: int64
+          example: 21
+        acceptedCount:
+          type: integer
+          example: 2
+        conflicts:
+          type: array
+          items:
+            $ref: '#/components/schemas/PushConflict'
+
+    PutBlobResponse:
+      type: object
+      required: [blobId, sizeBytes, sha256]
+      properties:
+        blobId:
+          type: string
+          format: uuid
+          example: 9b1deb4d-3b7d-4bad-9bdd-2b0d7b3dcb6d
+        sizeBytes:
+          type: integer
+          format: int64
+          example: 142890
+        sha256:
+          type: string
+          description: Hash SHA-256 hex al blob-ului criptat stocat pe disc
+          example: e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+
+paths:
+  /v1/health:
+    get:
+      tags: [System]
+      summary: Verificare stare server & conexiune PostgreSQL
+      description: Endpoint public (fără autentificare și fără rate-limiting). Verifică și conexiunea la baza de date.
+      responses:
+        '200':
+          description: Server operațional
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HealthResponse'
+        '503':
+          description: Baza de date indisponibilă
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/vaults:
+    post:
+      tags: [Vault]
+      summary: Creează sau recuperează seiful (idempotent)
+      description: Creează seiful pentru `vault_id` derivat din `Bearer` token sau returnează starea curentă dacă există deja.
+      security:
+        - BearerAuth: []
+        - BearerAuth: []
+          ServerKeyAuth: []
+      responses:
+        '200':
+          description: Seiful exista deja
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VaultStatus'
+        '201':
+          description: Seif nou creat
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VaultStatus'
+        '401':
+          description: Autentificare lipsă sau invalidă
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '403':
+          description: Înregistrarea de seifuri noi este închisă (`REGISTRATION_OPEN=false`)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/vault/status:
+    get:
+      tags: [Vault]
+      summary: Stare și cotă seif
+      security:
+        - BearerAuth: []
+        - BearerAuth: []
+          ServerKeyAuth: []
+      responses:
+        '200':
+          description: Starea curentă a seifului
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VaultStatus'
+        '401':
+          description: Neautorizat
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Seiful nu există
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/vault/changes:
+    get:
+      tags: [Vault]
+      summary: Pull incremental (Delta Sync)
+      description: Returnează bonurile criptate cu `seq > since` ordonate crescător după `seq`.
+      security:
+        - BearerAuth: []
+        - BearerAuth: []
+          ServerKeyAuth: []
+      parameters:
+        - name: since
+          in: query
+          required: false
+          description: Ultima secvență confirmată de client (implicit `0`)
+          schema:
+            type: integer
+            format: int64
+            minimum: 0
+            default: 0
+        - name: limit
+          in: query
+          required: false
+          description: Număr maxim de item-uri pe pagină (plafonat de `MAX_CHANGES_BATCH`)
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 200
+            default: 200
+      responses:
+        '200':
+          description: Listă incrementală de modificări criptate
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GetChangesResponse'
+        '400':
+          description: Parametri `since` sau `limit` invalizi
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Neautorizat
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Seiful nu există
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+    post:
+      tags: [Vault]
+      summary: Push batch modificări criptate (LWW)
+      description: |
+        Aplică tranzacțional (`SELECT ... FOR UPDATE`) un batch de bonuri criptate.
+        Item-urile cu `updatedAtMs` mai vechi decât versiunea de pe server sunt raportate în `conflicts`.
+      security:
+        - BearerAuth: []
+        - BearerAuth: []
+          ServerKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PushChangesRequest'
+      responses:
+        '200':
+          description: Rezultatul aplicării batch-ului
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PushResult'
+        '400':
+          description: JSON invalid, UUID invalid sau batch prea mare
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Neautorizat
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Seiful nu există
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: Payload-ul depășește `MAX_PAYLOAD_KB`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '507':
+          description: Cotă de spațiu (`MAX_VAULT_MB`) sau număr maxim de bonuri depășit
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/vault:
+    delete:
+      tags: [Vault]
+      summary: Șterge definitiv întregul seif și toate imaginile
+      description: Elimină rândul din `vaults` (`ON DELETE CASCADE`) și șterge recursiv directorul de blob-uri de pe disc.
+      security:
+        - BearerAuth: []
+        - BearerAuth: []
+          ServerKeyAuth: []
+      responses:
+        '204':
+          description: Seif șters definitiv
+        '401':
+          description: Neautorizat
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/vault/blobs/{blobId}:
+    parameters:
+      - name: blobId
+        in: path
+        required: true
+        description: UUID v4 al imaginii criptate
+        schema:
+          type: string
+          format: uuid
+
+    put:
+      tags: [Blobs]
+      summary: Upload imagine criptată (binar)
+      description: Scriere atomică pe disc (`.tmp` → rename) + înregistrare metadate și actualizare `used_bytes`.
+      security:
+        - BearerAuth: []
+        - BearerAuth: []
+          ServerKeyAuth: []
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema:
+              type: string
+              format: binary
+      responses:
+        '200':
+          description: Blob stocat cu succes
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PutBlobResponse'
+        '400':
+          description: `blobId` invalid sau corp gol
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '401':
+          description: Neautorizat
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Seiful nu există
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '413':
+          description: Imaginea depășește `MAX_BLOB_KB`
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '507':
+          description: Cotă de spațiu a seifului depășită
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+    get:
+      tags: [Blobs]
+      summary: Download imagine criptată (binar)
+      security:
+        - BearerAuth: []
+        - BearerAuth: []
+          ServerKeyAuth: []
+      responses:
+        '200':
+          description: Flux binar al imaginii criptate (`application/octet-stream`)
+          headers:
+            ETag:
+              schema:
+                type: string
+            X-Content-SHA256:
+              schema:
+                type: string
+          content:
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '401':
+          description: Neautorizat
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Blob inexistent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+    delete:
+      tags: [Blobs]
+      summary: Șterge o imagine criptată
+      security:
+        - BearerAuth: []
+        - BearerAuth: []
+          ServerKeyAuth: []
+      responses:
+        '204':
+          description: Blob șters
+        '401':
+          description: Neautorizat
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Seif sau blob inexistent
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'

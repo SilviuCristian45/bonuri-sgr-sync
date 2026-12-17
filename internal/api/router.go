@@ -62,6 +62,13 @@ func (s *Server) Handler() http.Handler {
 	// Public health check
 	mux.HandleFunc("GET /v1/health", s.handleHealth)
 
+	// Optional interactive Swagger UI & OpenAPI 3.0.3 spec (controlled by ENABLE_DOCS)
+	if s.cfg.EnableDocs {
+		mux.HandleFunc("GET /v1/openapi.yaml", s.handleOpenAPISpec)
+		mux.HandleFunc("GET /docs", s.handleSwaggerUI)
+		mux.HandleFunc("GET /docs/", s.handleSwaggerUI)
+	}
+
 	// Protected vault endpoints
 	mux.Handle("POST /v1/vaults", s.requireAuth(http.HandlerFunc(s.handleCreateVault)))
 	mux.Handle("GET /v1/vault/status", s.requireAuth(http.HandlerFunc(s.handleVaultStatus)))

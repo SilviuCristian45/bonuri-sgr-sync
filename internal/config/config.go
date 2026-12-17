@@ -28,6 +28,7 @@ type Config struct {
 	RateLimitBurst     int
 	TrustProxy         bool
 	CORSAllowedOrigin  string
+	EnableDocs         bool
 }
 
 // MaxVaultBytes returns the vault quota in bytes (0 = unlimited).
@@ -75,6 +76,7 @@ func Load() (Config, error) {
 		RateLimitBurst:      envInt("RATE_LIMIT_BURST", 30),
 		TrustProxy:          envBool("TRUST_PROXY", false),
 		CORSAllowedOrigin:   strings.TrimSpace(os.Getenv("CORS_ALLOWED_ORIGIN")),
+		EnableDocs:          envBool("ENABLE_DOCS", true),
 	}
 
 	if cfg.DatabaseURL == "" {

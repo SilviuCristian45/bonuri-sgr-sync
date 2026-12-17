@@ -392,3 +392,51 @@ func TestEndToEndSyncFlow(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 }
+
+func TestSwaggerDocsEndpoints(t *testing.T) {
+	blobs, err := store.NewBlobFS(t.TempDir())
+	if err != nil {
+		t.Fatalf("NewBlobFS: %v", err)
+	}
+
+	// Enabled
+	srvOn := NewServer(config.Config{EnableDocs: true}, newMemStore(), blobs, nil)
+	defer srvOn.Close()
+	tsOn := httptest.NewServer(srvOn.Handler())
+	defer tsOn.Close()
+
+	resp, err := http.Get(tsOn.URL + "/v1/openapi.yaml")
+	if err != nil {
+		t.Fatalf("GET /v1/openapi.yaml: %v", err)
+	}
+	body, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte("openapi: 3.0.3")) {
+		t.Fatalf("unexpected /v1/openapi.yaml response: status=%d len=%d", resp.StatusCode, len(body))
+	}
+
+	resp, err = http.Get(tsOn.URL + "/docs")
+	if err != nil {
+		t.Fatalf("GET /docs: %v", err)
+	}
+	body, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte("SwaggerUIBundle")) {
+		t.Fatalf("unexpected /docs response: status=%d", resp.StatusCode)
+	}
+
+	// Disabled
+	srvOff := NewServer(config.Config{EnableDocs: false}, newMemStore(), blobs, nil)
+	defer srvOff.Close()
+	tsOff := httptest.NewServer(srvOff.Handler())
+	defer tsOff.Close()
+
+	resp, err = http.Get(tsOff.URL + "/docs")
+	if err != nil {
+		t.Fatalf("GET /docs (disabled): %v", err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNotFound {
+		t.Fatalf("expected 404 when EnableDocs=false, got %d", resp.StatusCode)
+	}
+}

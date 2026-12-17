@@ -23,6 +23,7 @@ Acest ghid descrie instalarea în producție (bare-metal pe VPS sau Docker Compo
 | `RATE_LIMIT_BURST` | `30` | Burst permis de token-bucket. |
 | `TRUST_PROXY` | `false` | Setează `true` când serverul rulează în spatele unui reverse proxy (Caddy/Nginx), pentru a citi IP-ul real din `X-Forwarded-For`. |
 | `CORS_ALLOWED_ORIGIN` | `""` | Origine permisă CORS (lasă gol dacă folosești doar aplicația mobilă). |
+| `ENABLE_DOCS` | `true` | Expune Swagger UI interactiv la `/docs` și specificația OpenAPI la `/v1/openapi.yaml` (`false` le dezactivează). |
 
 ### Profiluri recomandate
 
