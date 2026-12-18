@@ -175,7 +175,57 @@ docker compose logs -f --tail=50 bonuri-sync
 
 ## 5. Backup automat & Disaster Recovery
 
-### 5.1 Programare backup zilnic (`cron`)
+### 5.1 Programare backup automat (`systemd timer` săptămânal — recomandat, sau `cron`)
+
+#### Varianta A: `systemd timer` săptămânal (folosită în producție pe VPS)
+
+1. Instalează scriptul și directorul de backup:
+   ```bash
+   sudo install -m 0750 -o root -g bonuri deploy/backup.sh /usr/local/bin/bonuri-sync-backup.sh
+   sudo mkdir -p /var/backups/bonuri-sync
+   sudo chown root:bonuri /var/backups/bonuri-sync
+   sudo chmod 0750 /var/backups/bonuri-sync
+   ```
+
+2. Creează `/etc/systemd/system/bonuri-sync-backup.service`:
+   ```ini
+   [Unit]
+   Description=Bonuri Sync Weekly Backup (PostgreSQL + encrypted blobs)
+   After=postgresql.service
+
+   [Service]
+   Type=oneshot
+   Environment=ENV_FILE=/etc/bonuri-sync/bonuri-sync.env
+   Environment=BACKUP_ROOT=/var/backups/bonuri-sync
+   Environment=RETENTION_DAYS=30
+   ExecStart=/usr/local/bin/bonuri-sync-backup.sh
+   ```
+
+3. Creează `/etc/systemd/system/bonuri-sync-backup.timer` (Duminică la `03:30 UTC`, retenție 30 zile ≈ 4 backup-uri):
+   ```ini
+   [Unit]
+   Description=Weekly backup timer for Bonuri Sync
+
+   [Timer]
+   OnCalendar=Sun *-*-* 03:30:00
+   Persistent=true
+
+   [Install]
+   WantedBy=timers.target
+   ```
+
+4. Activează timer-ul și verifică:
+   ```bash
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now bonuri-sync-backup.timer
+   systemctl list-timers bonuri-sync-backup.timer
+
+   # Rulare manuală la cerere + loguri:
+   sudo systemctl start bonuri-sync-backup.service
+   sudo journalctl -u bonuri-sync-backup.service -n 30 --no-pager
+   ```
+
+#### Varianta B: `cron` zilnic (alternativă)
 
 Instalează scripturile din `deploy/`:
 ```bash
