@@ -13,6 +13,7 @@ Server opțional de sincronizare **End-to-End Encrypted (Zero-Knowledge)** pentr
 - **Swagger UI (interactiv):** `GET /docs` și specificația OpenAPI 3.0.3 la `GET /v1/openapi.yaml` ([`docs/openapi.yaml`](docs/openapi.yaml), activabil prin `ENABLE_DOCS=true`).
 - **[Ghid de Dezvoltare & Arhitectură](docs/DEZVOLTARE.md)** — structura codului, setup local, comenzi zilnice, exemple `curl` `/v1`, invarianți critici și rețete de extindere.
 - **[Ghid DevOps & Operare](docs/DEVOPS.md)** — referință `.env`, deploy bare-metal pe VPS + firewall + Caddy, Docker Compose, upgrade/rollback, backup automat, monitorizare și troubleshooting.
+- **[Utilitare PostgreSQL pentru Oracle VPS](deploy/postgres-ops/GHID.md)** — backupuri logice, restaurări de test și comenzi de diagnostic.
 
 ---
 
