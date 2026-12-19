@@ -1,0 +1,13 @@
+**
+!go.mod
+!go.sum
+!cmd/
+!cmd/**/*.go
+!internal/
+!internal/**/*.go
+!docs/
+!docs/embed.go
+!docs/openapi.yaml
+!migrations/
+!migrations/*.go
+!migrations/*.sql

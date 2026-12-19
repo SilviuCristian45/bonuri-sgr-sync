@@ -39,8 +39,8 @@ bonuri-sgr-sync/
 Request
   └─▶ recoverMiddleware (prinde panic -> 500 JSON)
         └─▶ loggingMiddleware (log structurat slog: method, path, status, bytes, duration_ms)
-              └─▶ corsMiddleware (doar dacă CORS_ALLOWED_ORIGIN != "")
-                    └─▶ ipRateLimitMiddleware (skip pe /v1/health; folosește X-Forwarded-For dacă TRUST_PROXY=true)
+              └─▶ ipRateLimitMiddleware (folosește X-Forwarded-For doar de la proxy pe loopback)
+                    └─▶ corsMiddleware → limitConcurrency
                           └─▶ ServeMux (routing Go 1.22+ cu metodă și path params)
                                 ├─ GET /v1/health (public)
                                 └─ Rute protejate:

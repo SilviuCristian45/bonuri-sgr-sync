@@ -64,8 +64,8 @@ SQL
 ```bash
 sudo install -m 0755 bonuri-sync /usr/local/bin/bonuri-sync
 sudo cp .env.example /etc/bonuri-sync/bonuri-sync.env
-sudo chmod 0640 /etc/bonuri-sync/bonuri-sync.env
-sudo chown root:bonuri /etc/bonuri-sync/bonuri-sync.env
+sudo chmod 0600 /etc/bonuri-sync/bonuri-sync.env
+sudo chown root:root /etc/bonuri-sync/bonuri-sync.env
 # Editează /etc/bonuri-sync/bonuri-sync.env cu DATABASE_URL și setările dorite
 
 sudo cp deploy/bonuri-sync.service /etc/systemd/system/bonuri-sync.service

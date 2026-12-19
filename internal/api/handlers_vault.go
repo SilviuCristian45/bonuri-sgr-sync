@@ -1,12 +1,15 @@
 package api
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"bonuri-sgr-sync/internal/config"
 	"bonuri-sgr-sync/internal/store"
@@ -21,7 +24,9 @@ type healthResponse struct {
 }
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
-	if err := s.db.Ping(r.Context()); err != nil {
+	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
+	defer cancel()
+	if err := s.db.Ping(ctx); err != nil {
 		s.logger.Error("health_db_failed", "err", err)
 		writeError(w, http.StatusServiceUnavailable, "database_unavailable", "database connection check failed")
 		return
@@ -31,7 +36,7 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		Version:          config.Version,
 		RegistrationOpen: s.cfg.RegistrationOpen,
 		MaxVaultMB:       s.cfg.MaxVaultMB,
-		MaxBlobKB:        s.cfg.MaxBlobKB,
+		MaxBlobKB:        s.cfg.MaxBlobBytes() / 1024,
 	})
 }
 
@@ -46,6 +51,10 @@ func (s *Server) handleCreateVault(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, store.ErrRegistrationClosed) {
 			writeError(w, http.StatusForbidden, "registration_closed", "new vault registration is disabled on this server")
+			return
+		}
+		if errors.Is(err, store.ErrVaultLimitExceeded) {
+			writeError(w, http.StatusInsufficientStorage, "vault_limit_exceeded", "server vault limit reached")
 			return
 		}
 		s.logger.Error("create_vault_failed", "err", err)
@@ -171,7 +180,17 @@ func (s *Server) handlePushChanges(w http.ResponseWriter, r *http.Request) {
 	var req pushChangesRequest
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
-	if err := dec.Decode(&req); err != nil {
+	var trailing json.RawMessage
+	err := dec.Decode(&req)
+	if err == nil {
+		err = dec.Decode(&trailing)
+		if err == io.EOF {
+			err = nil
+		} else if err == nil {
+			err = errors.New("unexpected trailing JSON")
+		}
+	}
+	if err != nil {
 		var maxErr *http.MaxBytesError
 		if errors.As(err, &maxErr) {
 			writeError(w, http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds maximum allowed size")
@@ -222,6 +241,8 @@ func (s *Server) handlePushChanges(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "vault_not_found", "vault does not exist")
 		case errors.Is(err, store.ErrQuotaExceeded):
 			writeError(w, http.StatusInsufficientStorage, "quota_exceeded", "vault storage quota exceeded")
+		case errors.Is(err, store.ErrServerQuotaExceeded):
+			writeError(w, http.StatusInsufficientStorage, "server_quota_exceeded", "server storage quota exceeded")
 		case errors.Is(err, store.ErrVoucherLimitExceeded):
 			writeError(w, http.StatusInsufficientStorage, "voucher_limit_exceeded", "maximum vouchers per vault reached")
 		default:

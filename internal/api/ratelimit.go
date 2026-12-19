@@ -1,14 +1,16 @@
 package api
 
 import (
-	"net"
 	"net/http"
+	"net/netip"
 	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/time/rate"
 )
+
+const maxRateLimitKeys = 16384
 
 type limiterEntry struct {
 	limiter  *rate.Limiter
@@ -51,6 +53,10 @@ func (rl *KeyedRateLimiter) Allow(key string) bool {
 	rl.mu.Lock()
 	entry, ok := rl.entries[key]
 	if !ok {
+		if len(rl.entries) >= maxRateLimitKeys {
+			rl.mu.Unlock()
+			return false
+		}
 		entry = &limiterEntry{
 			limiter: rate.NewLimiter(rl.rps, rl.burst),
 		}
@@ -96,20 +102,21 @@ func (rl *KeyedRateLimiter) cleanupLoop() {
 }
 
 func clientIP(r *http.Request, trustProxy bool) string {
-	if trustProxy {
-		if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
-			first, _, _ := strings.Cut(xff, ",")
-			if ip := strings.TrimSpace(first); ip != "" {
-				return ip
+	peer, err := netip.ParseAddrPort(r.RemoteAddr)
+	if err != nil {
+		return "unknown"
+	}
+	ip := peer.Addr().Unmap()
+	if trustProxy && ip.IsLoopback() {
+		// The nearest proxy appends its peer at the right of X-Forwarded-For.
+		values := r.Header.Values("X-Forwarded-For")
+		if len(values) > 0 {
+			last := values[len(values)-1]
+			last = last[strings.LastIndexByte(last, ',')+1:]
+			if forwarded, err := netip.ParseAddr(strings.TrimSpace(last)); err == nil && forwarded.Zone() == "" {
+				ip = forwarded.Unmap()
 			}
 		}
-		if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
-			return xri
-		}
 	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
+	return ip.String()
 }

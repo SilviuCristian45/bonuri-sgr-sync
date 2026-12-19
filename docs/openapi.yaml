@@ -16,10 +16,8 @@ info:
        `version(0x01) || nonce(12 bytes) || ciphertext || tag(16 bytes)`, cu AAD `vault_id + ":" + item_id`.
 
 servers:
-  - url: https://bonuri.duckdns.org
-    description: Server comunitar public
-  - url: http://localhost:8080
-    description: Server local de dezvoltare
+  - url: /
+    description: Instanța care servește specificația OpenAPI
 
 tags:
   - name: System
@@ -223,7 +221,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/HealthResponse'
         '503':
-          description: Baza de date indisponibilă
+          description: Baza de date indisponibilă sau prea multe verificări în curs
           content:
             application/json:
               schema:
@@ -394,7 +392,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '507':
-          description: Cotă de spațiu (`MAX_VAULT_MB`) sau număr maxim de bonuri depășit
+          description: Cotă de spațiu per vault sau per instanță ori număr maxim de bonuri depășit
           content:
             application/json:
               schema:
@@ -476,7 +474,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ErrorResponse'
         '507':
-          description: Cotă de spațiu a seifului depășită
+          description: Cotă de spațiu per vault sau per instanță ori număr maxim de bloburi depășit
           content:
             application/json:
               schema:

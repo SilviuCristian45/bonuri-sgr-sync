@@ -10,12 +10,36 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"sort"
+	"strings"
 	"sync"
 	"testing"
 
 	"bonuri-sgr-sync/internal/config"
 	"bonuri-sgr-sync/internal/store"
 )
+
+func TestProxyClientIP(t *testing.T) {
+	tests := []struct {
+		name, peer, forwarded, want string
+		trust                       bool
+	}{
+		{"direct peer", "192.0.2.1:1234", "203.0.113.1", "192.0.2.1", true},
+		{"loopback proxy", "127.0.0.1:1234", "203.0.113.1, ::ffff:192.0.2.2", "192.0.2.2", true},
+		{"invalid forwarding", "[::1]:1234", "unknown", "::1", true},
+		{"proxy disabled", "127.0.0.1:1234", "192.0.2.2", "127.0.0.1", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/", nil)
+			r.RemoteAddr = tt.peer
+			r.Header.Set("X-Forwarded-For", tt.forwarded)
+			r.Header.Set("X-Real-IP", "203.0.113.2")
+			if got := clientIP(r, tt.trust); got != tt.want {
+				t.Fatalf("clientIP = %q, want %q", got, tt.want)
+			}
+		})
+	}
+}
 
 // memStore is an in-memory implementation of MetadataStore for fast, deterministic API tests.
 type memStore struct {
@@ -295,6 +319,13 @@ func TestEndToEndSyncFlow(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 
+	// A second JSON value must be rejected before the first can change vault state.
+	resp = doReq(http.MethodPost, "/v1/vault/changes", strings.NewReader(`{"items":[]} {}`), true, true)
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("POST with trailing JSON status = %d, want 400", resp.StatusCode)
+	}
+	_ = resp.Body.Close()
+
 	// 4. Push voucher changes + verify LWW conflict rejection.
 	voucherID := "11111111-2222-3333-4444-555555555555"
 	pushBody := map[string]any{
@@ -367,6 +398,9 @@ func TestEndToEndSyncFlow(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET blob status = %d, want 200", resp.StatusCode)
 	}
+	if got := resp.Header.Get("Cache-Control"); got != "no-store" {
+		t.Fatalf("GET blob Cache-Control = %q, want no-store", got)
+	}
 	gotBlob, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	if !bytes.Equal(gotBlob, blobBytes) {
@@ -421,7 +455,7 @@ func TestSwaggerDocsEndpoints(t *testing.T) {
 	}
 	body, _ = io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte("SwaggerUIBundle")) {
+	if resp.StatusCode != http.StatusOK || !bytes.Contains(body, []byte("/docs/init.js")) {
 		t.Fatalf("unexpected /docs response: status=%d", resp.StatusCode)
 	}
 

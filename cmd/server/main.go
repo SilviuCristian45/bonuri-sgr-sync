@@ -41,7 +41,11 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	db, err := store.NewPostgres(ctx, cfg.DatabaseURL)
+	db, err := store.NewPostgres(ctx, cfg.DatabaseURL, store.StorageLimits{
+		TotalBytes:    cfg.MaxTotalMB * 1024 * 1024,
+		Vaults:        cfg.MaxVaults,
+		BlobsPerVault: cfg.MaxBlobsPerVault,
+	})
 	if err != nil {
 		logger.Error("postgres_connect_failed", "err", err)
 		os.Exit(1)
@@ -88,6 +92,7 @@ func main() {
 		ReadTimeout:       60 * time.Second,
 		WriteTimeout:      60 * time.Second,
 		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    16 * 1024,
 	}
 
 	errCh := make(chan error, 1)

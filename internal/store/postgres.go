@@ -18,6 +18,9 @@ var (
 	ErrVaultNotFound        = errors.New("vault not found")
 	ErrBlobNotFound         = errors.New("blob not found")
 	ErrQuotaExceeded        = errors.New("vault storage quota exceeded")
+	ErrServerQuotaExceeded  = errors.New("server storage quota exceeded")
+	ErrVaultLimitExceeded   = errors.New("server vault count limit exceeded")
+	ErrBlobLimitExceeded    = errors.New("vault blob count limit exceeded")
 	ErrVoucherLimitExceeded = errors.New("vault voucher count limit exceeded")
 	ErrRegistrationClosed   = errors.New("new vault registration is closed")
 	ErrInvalidID            = errors.New("invalid identifier")
@@ -73,15 +76,22 @@ type BlobRecord struct {
 }
 
 // PostgresStore manages all PostgreSQL operations for vaults, voucher records, and blob metadata.
+type StorageLimits struct {
+	TotalBytes    int64
+	Vaults        int
+	BlobsPerVault int
+}
+
 type PostgresStore struct {
-	pool *pgxpool.Pool
+	pool   *pgxpool.Pool
+	limits StorageLimits
 }
 
 // NewPostgres opens a pgxpool connection pool and verifies connectivity.
-func NewPostgres(ctx context.Context, databaseURL string) (*PostgresStore, error) {
+func NewPostgres(ctx context.Context, databaseURL string, limits StorageLimits) (*PostgresStore, error) {
 	cfg, err := pgxpool.ParseConfig(databaseURL)
 	if err != nil {
-		return nil, fmt.Errorf("parse database url: %w", err)
+		return nil, errors.New("invalid PostgreSQL connection configuration")
 	}
 	cfg.MaxConnLifetime = 30 * time.Minute
 	cfg.MaxConnIdleTime = 5 * time.Minute
@@ -98,7 +108,7 @@ func NewPostgres(ctx context.Context, databaseURL string) (*PostgresStore, error
 		return nil, fmt.Errorf("ping database: %w", err)
 	}
 
-	return &PostgresStore{pool: pool}, nil
+	return &PostgresStore{pool: pool, limits: limits}, nil
 }
 
 // Close shuts down the underlying connection pool.
@@ -197,9 +207,15 @@ func (s *PostgresStore) CreateOrGetVault(ctx context.Context, vaultID string, re
 		if !registrationOpen {
 			return VaultStatus{}, false, ErrRegistrationClosed
 		}
+		// Serialize new registrations across all processes using this database.
+		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(1731355993, 1)`); err != nil {
+			return VaultStatus{}, false, err
+		}
 		tag, insErr := tx.Exec(ctx,
-			`INSERT INTO vaults (vault_id) VALUES ($1) ON CONFLICT (vault_id) DO NOTHING`,
-			vaultID,
+			`INSERT INTO vaults (vault_id)
+			 SELECT $1 WHERE (SELECT COUNT(*) FROM vaults) < $2
+			 ON CONFLICT (vault_id) DO NOTHING`,
+			vaultID, s.limits.Vaults,
 		)
 		if insErr != nil {
 			return VaultStatus{}, false, insErr
@@ -210,6 +226,9 @@ func (s *PostgresStore) CreateOrGetVault(ctx context.Context, vaultID string, re
 			`SELECT used_bytes, latest_seq FROM vaults WHERE vault_id = $1 FOR UPDATE`,
 			vaultID,
 		).Scan(&usedBytes, &latestSeq); err != nil {
+			if errors.Is(err, pgx.ErrNoRows) {
+				return VaultStatus{}, false, ErrVaultLimitExceeded
+			}
 			return VaultStatus{}, false, err
 		}
 	} else if err != nil {
@@ -351,6 +370,7 @@ func (s *PostgresStore) PushChanges(ctx context.Context, vaultID string, items [
 	}
 
 	var voucherCount int
+	initialUsedBytes := usedBytes
 	if maxVouchers > 0 {
 		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM voucher_records WHERE vault_id = $1`, vaultID).Scan(&voucherCount); err != nil {
 			return PushResult{}, err
@@ -421,6 +441,9 @@ func (s *PostgresStore) PushChanges(ctx context.Context, vaultID string, items [
 		accepted++
 	}
 
+	if err := s.checkStorageGrowth(ctx, tx, usedBytes-initialUsedBytes); err != nil {
+		return PushResult{}, err
+	}
 	if _, err := tx.Exec(ctx,
 		`UPDATE vaults SET latest_seq = $2, used_bytes = $3, last_seen_at = NOW() WHERE vault_id = $1`,
 		vaultID, latestSeq, usedBytes,
@@ -474,13 +497,24 @@ func (s *PostgresStore) PutBlobRecord(
 		`SELECT size_bytes FROM blob_records WHERE vault_id = $1 AND blob_id = $2`,
 		vaultID, blobID,
 	).Scan(&oldSize)
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+	if errors.Is(err, pgx.ErrNoRows) {
+		var count int
+		if err := tx.QueryRow(ctx, `SELECT COUNT(*) FROM blob_records WHERE vault_id = $1`, vaultID).Scan(&count); err != nil {
+			return err
+		}
+		if count >= s.limits.BlobsPerVault {
+			return ErrBlobLimitExceeded
+		}
+	} else if err != nil {
 		return err
 	}
 
 	delta := sizeBytes - oldSize
 	if maxVaultBytes > 0 && usedBytes+delta > maxVaultBytes {
 		return ErrQuotaExceeded
+	}
+	if err := s.checkStorageGrowth(ctx, tx, delta); err != nil {
+		return err
 	}
 
 	_, err = tx.Exec(ctx, `
@@ -513,6 +547,28 @@ func (s *PostgresStore) PutBlobRecord(
 	}
 
 	return tx.Commit(ctx)
+}
+
+// checkStorageGrowth serializes increases until commit. Decreases can proceed
+// independently because they can only make more capacity available.
+func (s *PostgresStore) checkStorageGrowth(ctx context.Context, tx pgx.Tx, delta int64) error {
+	if delta <= 0 {
+		return nil
+	}
+	if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock(1731355993, 2)`); err != nil {
+		return err
+	}
+	var fits bool
+	if err := tx.QueryRow(ctx,
+		`SELECT COALESCE(SUM(used_bytes), 0) <= $1 FROM vaults`,
+		s.limits.TotalBytes-delta,
+	).Scan(&fits); err != nil {
+		return err
+	}
+	if !fits {
+		return ErrServerQuotaExceeded
+	}
+	return nil
 }
 
 // GetBlobRecord verifies that blobID belongs to vaultID and returns its metadata.

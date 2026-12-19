@@ -28,13 +28,18 @@ func (s *Server) handlePutBlob(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if limit := s.cfg.MaxBlobBytes(); r.ContentLength > limit {
+		writeError(w, http.StatusRequestEntityTooLarge, "blob_too_large", "blob exceeds MAX_BLOB_KB limit")
+		return
+	}
 	staged, err := s.blobs.Stage(vaultID, blobID, r.Body, s.cfg.MaxBlobBytes())
 	if err != nil {
 		if errors.Is(err, store.ErrBlobTooLarge) {
 			writeError(w, http.StatusRequestEntityTooLarge, "blob_too_large", "blob exceeds MAX_BLOB_KB limit")
 			return
 		}
-		writeError(w, http.StatusBadRequest, "invalid_blob", err.Error())
+		s.logger.Warn("stage_blob_failed", "err", err)
+		writeError(w, http.StatusBadRequest, "invalid_blob", "failed to read or stage blob")
 		return
 	}
 	defer staged.Abort()
@@ -54,6 +59,10 @@ func (s *Server) handlePutBlob(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusNotFound, "vault_not_found", "vault does not exist")
 		case errors.Is(err, store.ErrQuotaExceeded):
 			writeError(w, http.StatusInsufficientStorage, "quota_exceeded", "vault storage quota exceeded")
+		case errors.Is(err, store.ErrServerQuotaExceeded):
+			writeError(w, http.StatusInsufficientStorage, "server_quota_exceeded", "server storage quota exceeded")
+		case errors.Is(err, store.ErrBlobLimitExceeded):
+			writeError(w, http.StatusInsufficientStorage, "blob_limit_exceeded", "maximum blobs per vault reached")
 		default:
 			s.logger.Error("put_blob_failed", "err", err)
 			writeError(w, http.StatusInternalServerError, "internal_error", "failed to store blob")
@@ -108,7 +117,6 @@ func (s *Server) handleGetBlob(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
 	w.Header().Set("ETag", `"`+rec.SHA256+`"`)
 	w.Header().Set("X-Content-SHA256", rec.SHA256)
-	w.Header().Set("Cache-Control", "private, max-age=31536000, immutable")
 	w.WriteHeader(http.StatusOK)
 
 	if _, err := io.Copy(w, f); err != nil {

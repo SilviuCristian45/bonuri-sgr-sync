@@ -32,6 +32,9 @@ type Server struct {
 	logger       *slog.Logger
 	ipLimiter    *KeyedRateLimiter
 	vaultLimiter *KeyedRateLimiter
+	requestSlots chan struct{}
+	changeSlots  chan struct{}
+	healthProbe  chan struct{}
 }
 
 // NewServer creates a new API server instance.
@@ -46,6 +49,9 @@ func NewServer(cfg config.Config, db MetadataStore, blobs *store.BlobFS, logger 
 		logger:       logger,
 		ipLimiter:    NewKeyedRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst),
 		vaultLimiter: NewKeyedRateLimiter(cfg.RateLimitRPS, cfg.RateLimitBurst),
+		requestSlots: make(chan struct{}, 8),
+		changeSlots:  make(chan struct{}, 2),
+		healthProbe:  make(chan struct{}, 1),
 	}
 }
 
@@ -66,7 +72,8 @@ func (s *Server) Handler() http.Handler {
 	if s.cfg.EnableDocs {
 		mux.HandleFunc("GET /v1/openapi.yaml", s.handleOpenAPISpec)
 		mux.HandleFunc("GET /docs", s.handleSwaggerUI)
-		mux.HandleFunc("GET /docs/", s.handleSwaggerUI)
+		mux.HandleFunc("GET /docs/{$}", s.handleSwaggerUI)
+		mux.HandleFunc("GET /docs/init.js", s.handleSwaggerInit)
 	}
 
 	// Protected vault endpoints
@@ -82,8 +89,9 @@ func (s *Server) Handler() http.Handler {
 	mux.Handle("DELETE /v1/vault/blobs/{blobId}", s.requireAuth(http.HandlerFunc(s.handleDeleteBlob)))
 
 	var h http.Handler = mux
-	h = s.ipRateLimitMiddleware(h)
+	h = s.limitConcurrency(h)
 	h = s.corsMiddleware(h)
+	h = s.ipRateLimitMiddleware(h)
 	h = s.loggingMiddleware(h)
 	h = s.recoverMiddleware(h)
 	return h
@@ -91,10 +99,40 @@ func (s *Server) Handler() http.Handler {
 
 func (s *Server) ipRateLimitMiddleware(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/v1/health" && s.ipLimiter != nil {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if s.ipLimiter != nil {
 			ip := clientIP(r, s.cfg.TrustProxy)
 			if !s.ipLimiter.Allow(ip) {
 				writeError(w, http.StatusTooManyRequests, "rate_limited", "too many requests from this IP")
+				return
+			}
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (s *Server) limitConcurrency(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		slots := s.requestSlots
+		if r.Method == http.MethodGet && r.URL.Path == "/v1/health" {
+			slots = s.healthProbe
+		}
+		select {
+		case slots <- struct{}{}:
+			defer func() { <-slots }()
+		default:
+			w.Header().Set("Retry-After", "1")
+			writeError(w, http.StatusServiceUnavailable, "server_busy", "too many requests in progress")
+			return
+		}
+		if r.URL.Path == "/v1/vault/changes" {
+			select {
+			case s.changeSlots <- struct{}{}:
+				defer func() { <-s.changeSlots }()
+			default:
+				w.Header().Set("Retry-After", "1")
+				writeError(w, http.StatusServiceUnavailable, "server_busy", "too many sync batches in progress")
 				return
 			}
 		}

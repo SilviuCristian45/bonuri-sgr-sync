@@ -4,7 +4,7 @@ services:
     restart: unless-stopped
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-bonuri}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change_me}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       POSTGRES_DB: ${POSTGRES_DB:-bonuri_sync}
     volumes:
       - ./pgdata:/var/lib/postgresql/data
@@ -21,10 +21,13 @@ services:
       postgres:
         condition: service_healthy
     ports:
-      - "${HOST_PORT:-8080}:8080"
+      - "127.0.0.1:${HOST_PORT:-8080}:8080"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
     environment:
       LISTEN_ADDR: ":8080"
-      DATABASE_URL: "postgres://${POSTGRES_USER:-bonuri}:${POSTGRES_PASSWORD:-change_me}@postgres:5432/${POSTGRES_DB:-bonuri_sync}?sslmode=disable"
+      DATABASE_URL: "postgres://${POSTGRES_USER:-bonuri}:${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}@postgres:5432/${POSTGRES_DB:-bonuri_sync}?sslmode=disable"
       BLOBS_DIR: "/data/blobs"
       SERVER_ACCESS_KEY: "${SERVER_ACCESS_KEY:-}"
       REGISTRATION_OPEN: "${REGISTRATION_OPEN:-true}"
@@ -32,6 +35,10 @@ services:
       MAX_BLOB_KB: "${MAX_BLOB_KB:-2048}"
       MAX_VOUCHERS_PER_VAULT: "${MAX_VOUCHERS_PER_VAULT:-1000}"
       INACTIVE_TTL_DAYS: "${INACTIVE_TTL_DAYS:-540}"
-      TRUST_PROXY: "${TRUST_PROXY:-true}"
+      MAX_TOTAL_MB: "${MAX_TOTAL_MB:-4096}"
+      MAX_VAULTS: "${MAX_VAULTS:-1000}"
+      MAX_BLOBS_PER_VAULT: "${MAX_BLOBS_PER_VAULT:-2000}"
+      TRUST_PROXY: "false"
+      ENABLE_DOCS: "${ENABLE_DOCS:-false}"
     volumes:
       - ./blobs:/data/blobs

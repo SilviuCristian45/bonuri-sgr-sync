@@ -66,6 +66,9 @@ func (sb *StagedBlob) Commit() error {
 	if sb.committed {
 		return nil
 	}
+	if err := os.MkdirAll(filepath.Dir(sb.FinalPath), 0o750); err != nil {
+		return fmt.Errorf("create vault blob dir: %w", err)
+	}
 	if err := os.Rename(sb.TmpPath, sb.FinalPath); err != nil {
 		return fmt.Errorf("rename staged blob: %w", err)
 	}
@@ -100,18 +103,14 @@ func (b *BlobFS) blobPath(vaultID, blobID string) (string, string, error) {
 	return dir, filepath.Join(dir, canonicalBlob+".enc"), nil
 }
 
-// Stage writes r to a temporary file inside the vault's shard directory while computing SHA-256
+// Stage writes r to a temporary file in the blob root while computing SHA-256
 // and enforcing maxBytes (when > 0). The file is fsynced and closed before returning.
 func (b *BlobFS) Stage(vaultID, blobID string, r io.Reader, maxBytes int64) (*StagedBlob, error) {
-	dir, finalPath, err := b.blobPath(vaultID, blobID)
+	_, finalPath, err := b.blobPath(vaultID, blobID)
 	if err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(dir, 0o750); err != nil {
-		return nil, fmt.Errorf("create vault blob dir: %w", err)
-	}
-
-	tmpFile, err := os.CreateTemp(dir, ".blob-*.tmp")
+	tmpFile, err := os.CreateTemp(b.baseDir, ".blob-*.tmp")
 	if err != nil {
 		return nil, fmt.Errorf("create temp blob file: %w", err)
 	}
